@@ -38,7 +38,7 @@ When Claude Code wants to run a tool that requires user approval (a Bash command
 3. The user responds (text or reaction). The plugin emits `notifications/claude/channel/permission` with `{request_id, behavior: "allow" | "deny"}` back to Claude Code.
 4. Claude Code resolves the pending dialog — same effect as approving in the terminal. The terminal prompt clears.
 
-If nobody responds within 5 minutes, the pending entry is cleared and the terminal dialog stays open. If you approve in the terminal first, late WhatsApp responses are silently ignored.
+There is no time limit on the WhatsApp side: an answer counts for as long as the terminal dialog is open, whether that is two minutes or two hours. If you approve in the terminal first, a later WhatsApp answer does nothing — Claude Code no longer holds that request and ignores it.
 
 ---
 
@@ -117,7 +117,7 @@ If the JSON is truncated mid-string (Claude Code caps `input_preview` at ~200 ch
 
 - **DM only**. Prompts are sent only to JIDs on the global allowlist (`access.allowFrom`) that look like DMs (i.e. don't end in `@g.us`). Group members never receive permission prompts and `yes <id>` typed in any group is never consumed as an approval.
 - **Per-target check on response**. Even an allowlisted DM contact can only approve a request the plugin sent to THEM. If multiple DM contacts are on the allowlist, the broadcast goes to all; whoever responds first wins.
-- **The terminal dialog never blocks**. The relay is additive. If the user is at the keyboard and approves locally first, the WhatsApp prompts time out silently.
+- **The terminal dialog never blocks**. The relay is additive. If the user is at the keyboard and approves locally first, the WhatsApp prompt simply stops mattering: a later answer there is ignored by Claude Code.
 - **Permission decisions are NOT persisted**. Each tool invocation produces a new dialog. There is no "always allow this tool" setting on the WhatsApp side.
 
 ---
@@ -138,11 +138,12 @@ If the JSON is truncated mid-string (Claude Code caps `input_preview` at ~200 ch
 - The reaction must be on the original `🔐 Claude wants to run …` message, not on a later one.
 - Must be one of the supported emoji (see [How to respond](#how-to-respond)).
 
-**The prompt times out.**
-- Default timeout is 5 minutes. After that, the pending entry is dropped and a late response does nothing. The terminal dialog is still active for as long as Claude Code is running.
+**A late answer does nothing.**
+- The plugin does not expire prompts (it used to, after 5 minutes). If an answer has no effect, the dialog was already closed — answered in the terminal or on another channel, or the tool call was cancelled — and Claude Code ignores decisions for requests it no longer holds.
+- The plugin keeps relayed requests in memory, so it forgets them when it restarts (`/mcp`, a plugin update, or a new Claude Code session) and, past 100 tracked requests, drops the oldest. A reaction on a forgotten prompt reaches Claude as a normal `[Reacted with …]`; answer that one in the terminal.
 
 **Two prompts with the same `request_id` arrive.**
-- Defensive: the plugin replaces the prior entry, clears its timer, and treats the second as the new live request. This shouldn't happen in practice — Claude Code generates fresh IDs per request.
+- Defensive: the plugin replaces the prior entry and treats the second as the new live request; reactions on the older prompt no longer count. This shouldn't happen in practice — Claude Code generates fresh IDs per request.
 
 ---
 
@@ -226,7 +227,7 @@ Casing doesn't matter (`NO RMFKN` works — mobile autocaps is fine). Extra word
 
 The **per-target check on response** is what makes this safe — even if someone else was in the allowlist and they reacted on a prompt addressed to a different JID, their reaction wouldn't count. Each message's `request_id` is only matchable by the contact the message was sent to.
 
-To approve from the terminal first instead, the mechanics are identical — whichever side responds first wins, the other sides time out silently.
+To approve from the terminal first instead, the mechanics are identical — whichever side responds first wins, and later answers on the other sides are ignored.
 
 ---
 

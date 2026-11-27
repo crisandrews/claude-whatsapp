@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Permission relay: an answer on WhatsApp stopped working 5 minutes after the `🔐 Claude wants to run …` prompt was sent. The plugin dropped the pending request on a fixed timer, so a later 👍/👎 or `yes <id>` / `no <id>` reached Claude as ordinary chat and the owner had to approve in the terminal, although the dialog there was still waiting. Claude Code itself keeps a relayed request answerable for as long as its dialog is open and ignores decisions for requests it no longer holds, so the timer only ever refused valid answers. Relayed requests are now kept until the owner answers on WhatsApp, a newer request reuses the id, or they are the oldest of more than 100 tracked requests (memory bound). Unchanged: only the live owner JID decides, only in a 1:1 DM, only on the plugin's own prompt or a tracked id, at most once per request. `logs/system.log` now records each relayed request and each WhatsApp decision with its delay. Bookkeeping lives in the new pure module `permission-relay.ts`.
+
 ## [1.23.2] — 2026-12-01
 
 ### Why this release matters
