@@ -62,6 +62,7 @@ import { downloadMedia, findMediaNode, reviveStoredMessage, forEachIsolated, dow
 import { permissionApprovers, canApprovePermission, newGroupAutoRegistration, isOwnerDmCommandText, parseOwnerDmCommand, ownerDmMutationsActive } from './access-helpers.js'
 import { onConnectionClosed, reconnectDelayMs, isRejection } from './reconnect-backoff.js'
 import { resolveWaVersion } from './wa-version.js'
+import { PermissionRelayRegistry, MAX_TRACKED_PERMISSIONS } from './permission-relay.js'
 import {
   ContactRequestRegistry,
   REQUEST_TTL_MS,
@@ -2503,42 +2504,26 @@ async function handleConfigChange() {
 // Permission relay — bidirectional bridge between Claude Code's permission
 // requests and WhatsApp.
 //
-// Outbound: when Claude Code emits a permission_request notification, broadcast
-// a prompt to every allowlisted DM contact carrying the request's request_id
-// and a short summary of the tool. Remember each sent message ID so a later
-// reaction can be matched back.
+// Outbound: when Claude Code emits a permission_request notification, send
+// a prompt to the owner's DM(s) carrying the request's request_id and a short
+// summary of the tool. Remember each sent message ID so a later reaction can
+// be matched back.
 //
-// Inbound: an allowlisted user can reply with text (`yes <id>` / `no <id>`)
-// or react with 👍/✅ (allow) or 👎/❌ (deny). Either path triggers a
+// Inbound: the owner can reply with text (`yes <id>` / `no <id>`) or react
+// with 👍/✅ (allow) or 👎/❌ (deny). Either path triggers a
 // `notifications/claude/channel/permission` notification back to Claude Code.
 //
 // The terminal-side approval dialog stays active throughout — this channel is
-// additive, never blocking. If the user approves on the terminal first, late
-// WhatsApp responses are silently ignored (the pending entry is gone).
+// additive, never blocking. A WhatsApp answer counts for as long as that
+// dialog is open: there is no timer here (see permission-relay.ts). If the
+// dialog was already answered in the terminal, Claude Code ignores the late
+// decision, since it no longer holds that request_id.
 // ---------------------------------------------------------------------------
 
-interface PendingPermission {
-  requestId: string
-  toolName: string
-  sentMessageIds: string[]
-  targets: string[]
-  timer: ReturnType<typeof setTimeout>
-}
-
-const pendingPermissions = new Map<string, PendingPermission>()
-const messageIdToRequestId = new Map<string, string>()
-const PERMISSION_TIMEOUT_MS = 5 * 60 * 1000
+const permissionRelay = new PermissionRelayRegistry()
 
 const APPROVE_EMOJI = new Set(['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿', '✅'])
 const DENY_EMOJI = new Set(['👎', '👎🏻', '👎🏼', '👎🏽', '👎🏾', '👎🏿', '❌'])
-
-function clearPermission(requestId: string): void {
-  const entry = pendingPermissions.get(requestId)
-  if (!entry) return
-  clearTimeout(entry.timer)
-  for (const mid of entry.sentMessageIds) messageIdToRequestId.delete(mid)
-  pendingPermissions.delete(requestId)
-}
 
 function notifyPermissionDecision(requestId: string, behavior: 'allow' | 'deny'): void {
   try {
@@ -2552,6 +2537,18 @@ function notifyPermissionDecision(requestId: string, behavior: 'allow' | 'deny')
 }
 
 /**
+ * Relay the owner's decision for a tracked request. The entry is taken before
+ * the notification goes out, so a request yields at most one decision.
+ */
+function decidePermission(requestId: string, behavior: 'allow' | 'deny', via: 'reply' | 'reaction'): void {
+  const entry = permissionRelay.take(requestId)
+  if (!entry) return
+  notifyPermissionDecision(requestId, behavior)
+  const waitedS = Math.max(0, Math.round((Date.now() - entry.relayedAt) / 1000))
+  syslog(`permission ${requestId}: ${behavior} via WhatsApp ${via} after ${waitedS}s`)
+}
+
+/**
  * Try to interpret an inbound text as a permission response. Returns true if
  * the text matched a pending request and was consumed (caller should NOT
  * forward to Claude).
@@ -2559,13 +2556,11 @@ function notifyPermissionDecision(requestId: string, behavior: 'allow' | 'deny')
 function checkPermissionResponse(text: string, senderId: string): boolean {
   const parsed = parsePermissionReply(text)
   if (!parsed) return false
-  const entry = pendingPermissions.get(parsed.requestId)
-  if (!entry) return false
+  if (!permissionRelay.get(parsed.requestId)) return false
   // Owner-only, checked against the LIVE owner list (not the stale send-time
   // targets) so an owner change between send and reply is honored.
   if (!canApprovePermission(loadAccess(), senderId)) return false
-  notifyPermissionDecision(parsed.requestId, parsed.behavior)
-  clearPermission(parsed.requestId)
+  decidePermission(parsed.requestId, parsed.behavior, 'reply')
   return true
 }
 
@@ -2576,20 +2571,16 @@ function checkPermissionResponse(text: string, senderId: string): boolean {
  */
 function checkPermissionReaction(emoji: string, reactedToMessageId: string, senderId: string): boolean {
   if (!reactedToMessageId) return false
-  const requestId = messageIdToRequestId.get(reactedToMessageId)
-  if (!requestId) return false
-  const entry = pendingPermissions.get(requestId)
+  const entry = permissionRelay.getByMessageId(reactedToMessageId)
   if (!entry) return false
   // Owner-only, against the LIVE owner list (see checkPermissionResponse).
   if (!canApprovePermission(loadAccess(), senderId)) return false
   if (APPROVE_EMOJI.has(emoji)) {
-    notifyPermissionDecision(requestId, 'allow')
-    clearPermission(requestId)
+    decidePermission(entry.requestId, 'allow', 'reaction')
     return true
   }
   if (DENY_EMOJI.has(emoji)) {
-    notifyPermissionDecision(requestId, 'deny')
-    clearPermission(requestId)
+    decidePermission(entry.requestId, 'deny', 'reaction')
     return true
   }
   return false
@@ -2616,10 +2607,9 @@ async function handlePermissionRequest(params: any): Promise<void> {
   const requestId = requestIdRaw.toLowerCase()
 
   // Replace any prior entry under the same request_id (defensive — duplicate
-  // emissions or rapid re-asks shouldn't leak timers).
-  if (pendingPermissions.has(requestId)) {
+  // emissions or rapid re-asks): reactions on the older prompt stop counting.
+  if (permissionRelay.take(requestId)) {
     syslog(`permission_request: replacing existing entry for request_id=${requestId}`)
-    clearPermission(requestId)
   }
 
   const toolName = typeof params?.tool_name === 'string' ? params.tool_name : 'a tool'
@@ -2649,10 +2639,7 @@ async function handlePermissionRequest(params: any): Promise<void> {
     try {
       const result = await sock.sendMessage(target, { text: message })
       const mid = result?.key?.id
-      if (mid) {
-        sentMessageIds.push(mid)
-        messageIdToRequestId.set(mid, requestId)
-      }
+      if (mid) sentMessageIds.push(mid)
     } catch (err) {
       syslog(`permission_request: failed to send to ${target}: ${err}`)
     }
@@ -2663,13 +2650,14 @@ async function handlePermissionRequest(params: any): Promise<void> {
     return
   }
 
-  const timer = setTimeout(() => {
-    syslog(`permission ${requestId} timed out after ${PERMISSION_TIMEOUT_MS / 1000}s`)
-    clearPermission(requestId)
-  }, PERMISSION_TIMEOUT_MS)
-  if (typeof (timer as any).unref === 'function') (timer as any).unref()
-
-  pendingPermissions.set(requestId, { requestId, toolName, sentMessageIds, targets, timer })
+  // No timer: Claude Code keeps the request answerable for as long as its
+  // terminal dialog is open, and ignores a decision for one it no longer
+  // holds. The registry only forgets the oldest entries past its cap.
+  const { evicted } = permissionRelay.track(requestId, toolName, sentMessageIds, Date.now())
+  syslog(`permission ${requestId}: relayed ${toolName} to ${sentMessageIds.length} owner DM(s)`)
+  if (evicted.length > 0) {
+    syslog(`permission_request: over ${MAX_TRACKED_PERMISSIONS} tracked requests, stopped tracking ${evicted.join(', ')}`)
+  }
 }
 
 /**

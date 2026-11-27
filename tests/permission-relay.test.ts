@@ -7,6 +7,9 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { PermissionRelayRegistry, MAX_TRACKED_PERMISSIONS } from '../permission-relay.ts'
 import { parsePermissionReply } from '../lib.ts'
 import { canApprovePermission } from '../access-helpers.ts'
@@ -136,4 +139,61 @@ test('text reply flow — only a tracked id, and only from a live owner, can dec
   const other = parsePermissionReply('no puedo')
   assert.deepEqual(other, { requestId: 'puedo', behavior: 'deny' })
   assert.equal(reg.get(other!.requestId), undefined)
+})
+
+// ---------------------------------------------------------------------------
+// Source tripwires — read server.ts as TEXT (never import it) and pin the
+// wiring the pure tests above rely on.
+// ---------------------------------------------------------------------------
+const here = path.dirname(fileURLToPath(import.meta.url))
+const serverSrc = fs.readFileSync(path.join(here, '..', 'server.ts'), 'utf8')
+
+function sliceBetween(src: string, start: string, end: string): string {
+  const i = src.indexOf(start)
+  assert.ok(i >= 0, `marker not found: ${start}`)
+  const j = src.indexOf(end, i + start.length)
+  assert.ok(j > i, `end marker not found after ${start}: ${end}`)
+  return src.slice(i, j)
+}
+
+const relaySection = () =>
+  sliceBetween(serverSrc, '// Permission relay — bidirectional bridge', '// Owner-approved contact access requests')
+
+test('tripwire — no timer or fixed TTL in the permission relay', () => {
+  const section = relaySection()
+  assert.ok(!/setTimeout\(|setInterval\(/.test(section), 'a timer would refuse answers Claude Code still accepts')
+  assert.ok(!section.includes('PERMISSION_TIMEOUT'), 'no fixed expiry constant')
+  assert.match(section, /const permissionRelay = new PermissionRelayRegistry\(\)/)
+  assert.match(section, /permissionRelay\.track\(requestId, toolName, sentMessageIds, Date\.now\(\)\)/)
+})
+
+test('tripwire — a decision consumes the request before it is relayed, from one place only', () => {
+  const decide = sliceBetween(serverSrc, 'function decidePermission(', '\n}\n')
+  const take = decide.indexOf('permissionRelay.take(requestId)')
+  const notify = decide.indexOf('notifyPermissionDecision(requestId, behavior)')
+  assert.ok(take >= 0 && notify > take, 'take() must precede the notification')
+  assert.match(decide, /if \(!entry\) return/)
+  // Definition + the single call inside decidePermission.
+  assert.equal(serverSrc.split('notifyPermissionDecision(').length - 1, 2)
+})
+
+test('tripwire — only the live owner can decide, by reply or by reaction', () => {
+  for (const fn of ['function checkPermissionResponse(', 'function checkPermissionReaction(']) {
+    const body = sliceBetween(serverSrc, fn, '\n}\n')
+    const owner = body.indexOf('if (!canApprovePermission(loadAccess(), senderId)) return false')
+    const decide = body.indexOf('decidePermission(')
+    assert.ok(owner >= 0, `${fn} must check the live owner list`)
+    assert.ok(decide > owner, `${fn} must check the owner before deciding`)
+  }
+  // Definition + the three calls in those two functions: no other path decides.
+  assert.equal(serverSrc.split('decidePermission(').length - 1, 4)
+})
+
+test('tripwire — answers are only consumed in 1:1 DMs', () => {
+  const inbound = sliceBetween(serverSrc, '// Permission relay only applies in DMs', "logConversation('in'")
+  assert.match(inbound, /if \(!isGroup\) \{\s*if \(meta\.reaction && meta\.reacted_to_message_id\) \{\s*if \(checkPermissionReaction\(/)
+  assert.match(inbound, /if \(text && checkPermissionResponse\(text, senderId\)\) return/)
+  // Definition + that single call site each.
+  assert.equal(serverSrc.split('checkPermissionReaction(').length - 1, 2)
+  assert.equal(serverSrc.split('checkPermissionResponse(').length - 1, 2)
 })
