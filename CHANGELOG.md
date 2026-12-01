@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The reconnect backoff never backed off when the socket failed during setup.** The failure streak was reset whenever the *last healthy* connection was more than 30 s old, which is always true once the socket stops reaching `open`, so every failure was logged as `retry #1 in 2s`. During a WhatsApp-side `405` rejection on 2026-11-30 that meant about 1,000 handshakes per number in 45 minutes. The open timestamp is now consumed on close: only a connection that actually opened and stayed up resets the streak.
+
+### Changed
+
+- Reconnect cadence: still about 2 s for the first retry (network blips), about 1 min by the 6th consecutive failure, and now capped at **3 min** (was 5 min).
+- When WhatsApp explicitly refuses the handshake (`403`, `405`, `429`), retries wait **at least 1 min** from the first attempt, and `system.log` says so.
+- The backoff policy moved to a pure module, `reconnect-backoff.ts`.
+
 ## [1.23.0] — 2026-11-18
 
 ### Why this release matters
