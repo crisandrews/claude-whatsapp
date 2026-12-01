@@ -60,6 +60,7 @@ import { writeRequestEnvelope } from './envelope.js'
 import { buildChannelMeta } from './channel-meta.js'
 import { downloadMedia, findMediaNode, reviveStoredMessage, forEachIsolated, downloadFailedSuffix, MediaDownloadError } from './media-download.js'
 import { permissionApprovers, canApprovePermission, newGroupAutoRegistration, isOwnerDmCommandText, parseOwnerDmCommand, ownerDmMutationsActive } from './access-helpers.js'
+import { onConnectionClosed, reconnectDelayMs, isRejection } from './reconnect-backoff.js'
 import {
   ContactRequestRegistry,
   REQUEST_TTL_MS,
@@ -1008,12 +1009,10 @@ function rememberLidMapping(lidLocal: string, phoneLocal: string): void {
 const QR_IMAGE_PATH = path.join(CHANNEL_DIR, 'qr.png')
 const STATUS_FILE = path.join(CHANNEL_DIR, 'status.json')
 
-// Reconnect backoff state — see connection.update handler below.
+// Reconnect backoff state — see connection.update handler below. The policy
+// (delays, cap, stable threshold, rejection floor) lives in reconnect-backoff.ts.
 let consecutiveFailures = 0
 let lastConnectedAt = 0
-const RECONNECT_BASE_DELAY_MS = 2_000        // first retry ~2s
-const RECONNECT_MAX_DELAY_MS = 5 * 60_000    // cap at 5 min
-const RECONNECT_STABLE_THRESHOLD_MS = 30_000 // counted as "real" if open this long
 
 // Single-instance takeover state — see the contended branch in connectWhatsApp.
 // The losing instance no longer stays idle forever: it polls the lock and takes
@@ -1289,18 +1288,18 @@ async function connectWhatsAppInner() {
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut
 
       if (shouldReconnect) {
-        // Exponential backoff with jitter. The previous fixed 5s retry made
-        // any colliding-instance fight (or genuine WhatsApp-side blip) loop
-        // forever at exactly the same cadence — observed >1500 cycles per
-        // hour, with risk of WhatsApp temp-banning the number for the
-        // re-handshake rate. Doubling the delay each consecutive failure,
-        // capped at 5 min, plus ±30% jitter desynchronizes competing
-        // instances so one eventually wins and stays connected.
-        // If the prior connection lasted long enough to count as 'real',
-        // treat this close as the first failure of a fresh streak.
-        const wasStable = lastConnectedAt > 0 && (Date.now() - lastConnectedAt) >= RECONNECT_STABLE_THRESHOLD_MS
-        if (wasStable) consecutiveFailures = 0
-        consecutiveFailures++
+        // Exponential backoff with jitter (policy in reconnect-backoff.ts):
+        // ~2s first retry, doubling to a 3-min cap, ±30% jitter, and at least
+        // 1 min when WhatsApp explicitly refuses the handshake (403/405/429).
+        // A fixed retry loops at the same cadence forever (>1500 cycles per
+        // hour observed) and risks a temp-ban for the re-handshake rate;
+        // jitter also desynchronizes competing instances so one wins.
+        // The streak resets only if THIS connection reached 'open' and stayed
+        // up; a socket that keeps failing during setup grows the delay
+        // instead of retrying every 2s forever.
+        const next = onConnectionClosed({ consecutiveFailures, lastConnectedAt }, Date.now())
+        consecutiveFailures = next.consecutiveFailures
+        lastConnectedAt = next.lastConnectedAt
 
         // Dedicated surfacing for status 440 (connectionReplaced): another
         // client logged in with the SAME credentials took the socket —
@@ -1311,7 +1310,7 @@ async function connectWhatsAppInner() {
         // flapping, visible only in system.log). Rate-limited by timestamp,
         // NOT a reset-on-stable flag: in a sustained fight the winner's
         // tenures count as stable, so a flag would re-announce every backoff
-        // cycle (~5 min).
+        // cycle (~3 min).
         if (statusCode === DisconnectReason.connectionReplaced
             && Date.now() - lastConflict440AnnouncedAt >= CONFLICT_440_REANNOUNCE_MS) {
           lastConflict440AnnouncedAt = Date.now()
@@ -1329,9 +1328,7 @@ async function connectWhatsAppInner() {
           } catch {}
         }
 
-        const exp = RECONNECT_BASE_DELAY_MS * Math.pow(2, Math.min(consecutiveFailures - 1, 8))
-        const jitter = (Math.random() - 0.5) * exp * 0.6 // ±30%
-        const delay = Math.min(RECONNECT_MAX_DELAY_MS, Math.max(RECONNECT_BASE_DELAY_MS, exp + jitter))
+        const delay = reconnectDelayMs(consecutiveFailures, statusCode)
         writeStatus('reconnecting', {
           attempt: consecutiveFailures,
           nextDelayMs: Math.round(delay),
@@ -1339,7 +1336,7 @@ async function connectWhatsAppInner() {
           // creds fight from plain network flapping without parsing syslog.
           ...(typeof statusCode === 'number' ? { lastDisconnectCode: statusCode } : {}),
         })
-        syslog(`connection closed (status ${statusCode}), retry #${consecutiveFailures} in ${Math.round(delay / 1000)}s`)
+        syslog(`connection closed (status ${statusCode}), retry #${consecutiveFailures} in ${Math.round(delay / 1000)}s${isRejection(statusCode) ? ' (refused by WhatsApp: waiting at least 1 min)' : ''}`)
         setTimeout(() => {
           connectWhatsApp().catch((err) => syslog(`reconnect attempt failed: ${err}`))
         }, delay)

@@ -273,10 +273,11 @@ Don't parse this programmatically — the message text is not part of the [state
 When the WhatsApp connection drops, the plugin reconnects automatically with exponential backoff + jitter:
 
 - **Base delay**: 2 seconds.
-- **Doubling** on each consecutive failure (2s → 4s → 8s → …).
-- **Cap**: 5 minutes (roughly 8 failures in).
+- **Doubling** on each consecutive failure (2s → 4s → 8s → …), about 1 minute by the 6th failure.
+- **Cap**: 3 minutes (reached at the 8th failure).
 - **Jitter**: ±30% added to every delay, so colliding instances (or two agents the user forgot about) desynchronize rather than retry in lock-step forever.
-- **Stable-connection reset**: if a connection lasted ≥30 seconds before closing, the failure counter resets — that disconnect is treated as the first of a fresh streak.
+- **Explicit refusals**: when WhatsApp refuses the handshake (status `403`, `405` or `429`), every retry waits at least 1 minute, and the log line ends with `(refused by WhatsApp: waiting at least 1 min)`.
+- **Stable-connection reset**: only a connection that actually reached `open` and stayed up ≥30 seconds resets the failure counter; that disconnect is treated as the first of a fresh streak. A socket that keeps failing during setup keeps growing the delay. Before 1.23.1 the reset compared against the last healthy connection, so setup failures were logged as `retry #1 in 2s` forever.
 
 During reconnect, `<channel-dir>/status.json` holds:
 
