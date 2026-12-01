@@ -61,6 +61,7 @@ import { buildChannelMeta } from './channel-meta.js'
 import { downloadMedia, findMediaNode, reviveStoredMessage, forEachIsolated, downloadFailedSuffix, MediaDownloadError } from './media-download.js'
 import { permissionApprovers, canApprovePermission, newGroupAutoRegistration, isOwnerDmCommandText, parseOwnerDmCommand, ownerDmMutationsActive } from './access-helpers.js'
 import { onConnectionClosed, reconnectDelayMs, isRejection } from './reconnect-backoff.js'
+import { resolveWaVersion } from './wa-version.js'
 import {
   ContactRequestRegistry,
   REQUEST_TTL_MS,
@@ -126,6 +127,7 @@ import {
 let makeWASocket: any
 let useMultiFileAuthState: any
 let fetchLatestBaileysVersion: any
+let fetchLatestWaWebVersion: any
 let DisconnectReason: any
 let getMediaKeys: any
 let getContentType: any
@@ -142,6 +144,7 @@ async function loadDeps(): Promise<boolean> {
     makeWASocket = baileys.default
     useMultiFileAuthState = baileys.useMultiFileAuthState
     fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion
+    fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion
     DisconnectReason = baileys.DisconnectReason
     getMediaKeys = baileys.getMediaKeys
     getContentType = baileys.getContentType
@@ -1160,18 +1163,23 @@ async function connectWhatsAppInner() {
     // ships a hardcoded client version that goes stale as soon as WhatsApp
     // deprecates that build server-side, so a plugin install silently rots:
     // every reconnect fails identically, with or without credentials, and
-    // clearing auth/ does not help. Resolve the live version at connect time,
-    // falling back to the bundled default if the lookup fails (offline, etc).
-    let waVersion: any
-    try {
-      const v = await fetchLatestBaileysVersion()
-      if (v?.version) {
-        waVersion = v.version
-        syslog(`whatsapp client version ${v.version.join('.')} (isLatest=${v.isLatest})`)
-      }
-    } catch (e) {
-      syslog(`whatsapp version lookup failed, using bundled default: ${e}`)
-    }
+    // clearing auth/ does not help. Resolve the version WhatsApp is serving
+    // right now (web.whatsapp.com/sw.js). Baileys' fetchLatestBaileysVersion()
+    // only reads a constant from the Baileys repo and still says isLatest: true,
+    // which is how the 2026-12-01 outage happened; it is now the first fallback,
+    // then the bundled default. See wa-version.ts.
+    const resolvedVersion = await resolveWaVersion({
+      fetchLive: typeof fetchLatestWaWebVersion === 'function'
+        ? () => fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) })
+        : undefined,
+      fetchRepo: typeof fetchLatestBaileysVersion === 'function'
+        ? () => fetchLatestBaileysVersion()
+        : undefined,
+    })
+    const waVersion = resolvedVersion.version
+    syslog(waVersion
+      ? `whatsapp client version ${waVersion.join('.')} (source=${resolvedVersion.source})${resolvedVersion.detail ? ` — ${resolvedVersion.detail}` : ''}`
+      : `whatsapp version lookup failed, using bundled default — ${resolvedVersion.detail}`)
     sock = makeWASocket({
       auth: state,
       ...(waVersion ? { version: waVersion } : {}),
