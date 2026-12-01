@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.23.2] — 2026-12-01
+
+### Why this release matters
+
+From about 00:12 UTC on 2026-12-01, every WhatsApp connection the plugin made was refused with `405` and stayed down: no QR, no reconnect, on every number. The cause was not the account or the network but the client version the plugin announced, which WhatsApp had just deprecated. The plugin believed it was the latest one because Baileys said so without asking WhatsApp. This release asks WhatsApp directly, so a deprecated build no longer takes the agent offline.
+
 ### Fixed
 
 - **Every reconnect was refused with `405` after WhatsApp deprecated the client version the plugin announced.** The plugin took that version from Baileys' `fetchLatestBaileysVersion()`, which does not ask WhatsApp: it reads a constant from the Baileys repo and still reports `isLatest: true`. When WhatsApp stopped accepting `2.3000.1043857760` (about 00:12 UTC on 2026-12-01), every login and reconnect failed until that constant was bumped. The plugin now asks WhatsApp directly (`fetchLatestWaWebVersion()`, which reads `web.whatsapp.com/sw.js`, with a 10 s timeout) and only falls back to the repo constant, then to Baileys' bundled default, if that lookup fails. The log line says which source was used (`source=whatsapp`, `baileys-repo` or the bundled default).
