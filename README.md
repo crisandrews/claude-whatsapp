@@ -247,7 +247,7 @@ Reactions behave differently depending on what the user reacts to:
 | 👍 / ✅ | Approve the pending tool |
 | 👎 / ❌ | Deny the pending tool |
 
-Skin-tone variants of 👍 / 👎 also work. Pending requests time out after 5 minutes; the terminal-side dialog stays active either way, so you can also approve there.
+Skin-tone variants of 👍 / 👎 also work. There is no time limit: your answer counts for as long as the terminal-side dialog is open, and you can also approve there.
 
 **On a contact request** (a `🔐 Access request` / `🔐 Solicitud de acceso` message, see [Contact requests](#contact-requests)): same emoji, intercepted by the plugin — 👍 / ✅ grants the temporary access, 👎 / ❌ refuses it. Only the owner's reaction in their 1:1 DM counts; contact requests stay pending for 24 hours.
 
@@ -257,7 +257,7 @@ Skin-tone variants of 👍 / 👎 also work. Pending requests time out after 5 m
 
 > *Deep dive with worked examples: [docs/permission-relay.md](docs/permission-relay.md).*
 
-When Claude Code asks to run a tool (e.g. a Bash command), the plugin broadcasts the request to every allowlisted DM contact:
+When Claude Code asks to run a tool (e.g. a Bash command), the plugin sends the request to the owner's DM (every JID in `ownerJids` that is not a group). Allowlisted contacts who are not owners never see it:
 
 ```
 🔐 Claude wants to run *Bash*
@@ -266,7 +266,7 @@ ls -la /tmp
 Reply *yes abcde* / *no abcde* or react 👍 / 👎.
 ```
 
-Respond with text (`yes <id>` / `no <id>`, case-insensitive) or a reaction (👍 / ✅ to allow, 👎 / ❌ to deny). Whoever responds first wins; the terminal prompt remains active as a fallback. Pending requests expire after 5 minutes.
+Respond with text (`yes <id>` / `no <id>`, case-insensitive) or a reaction (👍 / ✅ to allow, 👎 / ❌ to deny). The first answer wins, from an owner on WhatsApp or in the terminal, which stays active as a fallback. A WhatsApp answer works for as long as the terminal prompt is open.
 
 ### [Search, history, and export](#search-history-and-export)
 

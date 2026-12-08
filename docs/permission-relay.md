@@ -28,17 +28,17 @@ When Claude Code wants to run a tool that requires user approval (a Bash command
                                        broadcast prompt │  │ approve / deny
                                        (DM only)        ▼  │
                                                   ┌─────────────────┐
-                                                  │  WhatsApp users │
-                                                  │  on allowlist   │
+                                                  │  WhatsApp owner │
+                                                  │  DMs only       │
                                                   └─────────────────┘
 ```
 
 1. Claude Code emits a `notifications/claude/channel/permission_request` notification with `{request_id, tool_name, description, input_preview}`. The `request_id` is 5 lowercase letters from the alphabet `a-z` minus `l`.
-2. The plugin formats a prompt and broadcasts it to every allowlisted DM contact (skipping groups). The same `request_id` is included so the user can reference the exact pending request.
+2. The plugin formats a prompt and sends it to every owner DM: the JIDs in `access.ownerJids` that are not groups. Allowlisted contacts who are not owners never get it, and with no owner set nothing is relayed (only the terminal dialog asks). The same `request_id` is included so the owner can reference the exact pending request.
 3. The user responds (text or reaction). The plugin emits `notifications/claude/channel/permission` with `{request_id, behavior: "allow" | "deny"}` back to Claude Code.
 4. Claude Code resolves the pending dialog — same effect as approving in the terminal. The terminal prompt clears.
 
-If nobody responds within 5 minutes, the pending entry is cleared and the terminal dialog stays open. If you approve in the terminal first, late WhatsApp responses are silently ignored.
+There is no time limit on the WhatsApp side: an answer counts for as long as the terminal dialog is open, whether that is two minutes or two hours. If you approve in the terminal first, a later WhatsApp answer does nothing — Claude Code no longer holds that request and ignores it.
 
 ---
 
@@ -115,9 +115,9 @@ If the JSON is truncated mid-string (Claude Code caps `input_preview` at ~200 ch
 
 ## Restrictions
 
-- **DM only**. Prompts are sent only to JIDs on the global allowlist (`access.allowFrom`) that look like DMs (i.e. don't end in `@g.us`). Group members never receive permission prompts and `yes <id>` typed in any group is never consumed as an approval.
-- **Per-target check on response**. Even an allowlisted DM contact can only approve a request the plugin sent to THEM. If multiple DM contacts are on the allowlist, the broadcast goes to all; whoever responds first wins.
-- **The terminal dialog never blocks**. The relay is additive. If the user is at the keyboard and approves locally first, the WhatsApp prompts time out silently.
+- **Owner DMs only**. Prompts are sent only to JIDs in `access.ownerJids` that look like DMs (i.e. don't end in `@g.us`). Being on the allowlist (`access.allowFrom`) is not enough: contacts who are not owners never receive permission prompts. Group members never receive them either, and `yes <id>` typed in any group is never consumed as an approval.
+- **Owner-only answers**. Only a sender whose JID is in `ownerJids` can approve or deny, checked against `access.json` as it is when the answer arrives, so removing an owner takes effect at once. A reaction counts only on one of the plugin's own prompt messages, and `yes <id>` / `no <id>` only for an id the plugin is tracking. With several owners, the prompt goes to all of them and the first answer wins.
+- **The terminal dialog never blocks**. The relay is additive. If the user is at the keyboard and approves locally first, the WhatsApp prompt simply stops mattering: a later answer there is ignored by Claude Code.
 - **Permission decisions are NOT persisted**. Each tool invocation produces a new dialog. There is no "always allow this tool" setting on the WhatsApp side.
 
 ---
@@ -127,22 +127,23 @@ If the JSON is truncated mid-string (Claude Code caps `input_preview` at ~200 ch
 **The prompt never arrives on WhatsApp.**
 - Claude Code's permission relay is gated by a feature flag in the host (`tengu_harbor_permissions`). If your version of Claude Code doesn't have that flag enabled for your account, no `permission_request` notification fires and the plugin has nothing to relay. The terminal dialog still works as usual.
 - The plugin needs to declare both `experimental['claude/channel']` and `experimental['claude/channel/permission']` capabilities — both are declared, but if a future Claude Code version filters channel servers more strictly, double-check the channels allowlist.
-- Your `allowFrom` list might be empty (no DM targets to broadcast to). Pair at least one contact first.
+- No owner is set (`ownerJids` is empty or lists only groups), so there is nobody to send the prompt to. The first `/whatsapp:access pair` sets the owner; otherwise use `/whatsapp:access set-owner <jid>`.
 
 **The text reply doesn't approve.**
 - The `<id>` must match a pending request. Check the prompt message — the ID is shown there.
-- The sender must be the original target. If you forwarded the prompt to someone else, their `yes <id>` won't work.
+- The sender must be an owner. If you forwarded the prompt to someone who is not, their `yes <id>` won't work.
 - Format must be `(y|yes|n|no) <id>` with one space between. Extra text breaks the parser. So does typing the ID before the y/n.
 
 **A reaction doesn't approve.**
 - The reaction must be on the original `🔐 Claude wants to run …` message, not on a later one.
 - Must be one of the supported emoji (see [How to respond](#how-to-respond)).
 
-**The prompt times out.**
-- Default timeout is 5 minutes. After that, the pending entry is dropped and a late response does nothing. The terminal dialog is still active for as long as Claude Code is running.
+**A late answer does nothing.**
+- The plugin does not expire prompts (it used to, after 5 minutes). If an answer has no effect, the dialog was already closed — answered in the terminal or on another channel, or the tool call was cancelled — and Claude Code ignores decisions for requests it no longer holds.
+- The plugin keeps relayed requests in memory, so it forgets them when it restarts (`/mcp`, a plugin update, or a new Claude Code session) and, past 100 tracked requests, drops the oldest. A reaction on a forgotten prompt reaches Claude as a normal `[Reacted with …]`; answer that one in the terminal.
 
 **Two prompts with the same `request_id` arrive.**
-- Defensive: the plugin replaces the prior entry, clears its timer, and treats the second as the new live request. This shouldn't happen in practice — Claude Code generates fresh IDs per request.
+- Defensive: the plugin replaces the prior entry and treats the second as the new live request; reactions on the older prompt no longer count. This shouldn't happen in practice — Claude Code generates fresh IDs per request.
 
 ---
 
@@ -150,7 +151,7 @@ If the JSON is truncated mid-string (Claude Code caps `input_preview` at ~200 ch
 
 Two ways:
 
-1. **Empty the DM allowlist**. With no DM targets, the broadcast skips and the relay effectively never fires. The terminal dialog continues to work.
+1. **Have no DM owner**. With no DM JID in `ownerJids`, the plugin relays nothing and the terminal dialog keeps working. Owners are also the only chats with cross-chat history and owner commands (see [access.md](access.md)), so this changes more than the relay.
 2. **Set `dmPolicy` to `disabled`**. This drops all DM traffic, including permission responses. More aggressive — also breaks DM messaging.
 
 There is no per-tool opt-out today. If you want to relay permissions for `Bash` but not for `Edit` (for example), that's not currently a supported configuration.
@@ -159,7 +160,7 @@ There is no per-tool opt-out today. If you want to relay permissions for `Bash` 
 
 ## Worked examples
 
-Three common situations, end-to-end. Assume you're paired and the relay is working.
+Three common situations, end-to-end. Assume you're paired as the owner and the relay is working.
 
 ### Scenario 1 — Approving a Bash from your phone via reaction
 
@@ -215,18 +216,18 @@ If you accidentally reacted with the wrong emoji, a second reaction overwrites (
 
 Casing doesn't matter (`NO RMFKN` works — mobile autocaps is fine). Extra words do matter (`no rmfkn please` won't match — the parser is strict to avoid accidental approvals).
 
-### Scenario 3 — Multi-approver: two people on the allowlist, first wins
+### Scenario 3 — Multi-approver: two owners, first wins
 
-> Use case: both you and a teammate are paired. Either of you can approve.
+> Use case: both you and a teammate are owners (`/whatsapp:access set-owner`). Either of you can approve.
 
 1. Prompt arrives on **both** of your WhatsApp numbers simultaneously (the same `request_id`, same text, different message IDs).
 2. Your teammate reacts 👍 first.
 3. The plugin emits the `allow` decision. Claude proceeds.
 4. A few seconds later you also react 👍 from your phone — the plugin sees the reaction but the pending entry is already gone, so nothing happens. Your reaction stays on the message (as a normal emoji reaction) but doesn't affect anything.
 
-The **per-target check on response** is what makes this safe — even if someone else was in the allowlist and they reacted on a prompt addressed to a different JID, their reaction wouldn't count. Each message's `request_id` is only matchable by the contact the message was sent to.
+The **owner-only check** is what makes this safe: an allowlisted contact who is not an owner never gets the prompt, and an answer from them would not count even with the right id.
 
-To approve from the terminal first instead, the mechanics are identical — whichever side responds first wins, the other sides time out silently.
+To approve from the terminal first instead, the mechanics are identical — whichever side responds first wins, and later answers on the other sides are ignored.
 
 ---
 
