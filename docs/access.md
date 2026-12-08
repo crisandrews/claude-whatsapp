@@ -54,7 +54,7 @@ DM state lives in `<channel-dir>/access.json`:
 }
 ```
 
-`allowFrom` is the DM allowlist (same list that `permission-relay.md` broadcasts to). `ownerJids` marks the cross-chat owner — usually the first JID paired. `pending` is the live pairing-code table.
+`allowFrom` is the DM allowlist. Permission prompts do not go to it: [permission-relay.md](permission-relay.md) sends them only to `ownerJids`. `ownerJids` marks the cross-chat owner — usually the first JID paired. `pending` is the live pairing-code table.
 
 ---
 

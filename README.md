@@ -257,7 +257,7 @@ Skin-tone variants of 👍 / 👎 also work. There is no time limit: your answer
 
 > *Deep dive with worked examples: [docs/permission-relay.md](docs/permission-relay.md).*
 
-When Claude Code asks to run a tool (e.g. a Bash command), the plugin broadcasts the request to every allowlisted DM contact:
+When Claude Code asks to run a tool (e.g. a Bash command), the plugin sends the request to the owner's DM (every JID in `ownerJids` that is not a group). Allowlisted contacts who are not owners never see it:
 
 ```
 🔐 Claude wants to run *Bash*
@@ -266,7 +266,7 @@ ls -la /tmp
 Reply *yes abcde* / *no abcde* or react 👍 / 👎.
 ```
 
-Respond with text (`yes <id>` / `no <id>`, case-insensitive) or a reaction (👍 / ✅ to allow, 👎 / ❌ to deny). Whoever responds first wins; the terminal prompt remains active as a fallback. A WhatsApp answer works for as long as the terminal prompt is open.
+Respond with text (`yes <id>` / `no <id>`, case-insensitive) or a reaction (👍 / ✅ to allow, 👎 / ❌ to deny). The first answer wins, from an owner on WhatsApp or in the terminal, which stays active as a fallback. A WhatsApp answer works for as long as the terminal prompt is open.
 
 ### [Search, history, and export](#search-history-and-export)
 
