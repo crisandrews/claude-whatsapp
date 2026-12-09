@@ -539,3 +539,136 @@ export function quotePrefix(quote: QuoteRef, quotedIsOwn: boolean): string {
   const shown = clipOneLine(quote.text, QUOTE_PREFIX_MAX).replace(/"/g, "'")
   return shown ? `[${who}: "${shown}"]` : `[${who === 'Replying to' ? 'Replying to an earlier message' : who}]`
 }
+
+// ---------------------------------------------------------------------------
+// Tool arguments — refuse parameters a tool does not declare
+// ---------------------------------------------------------------------------
+// The tool handlers read only the parameter names they know, so anything else
+// in a call was dropped without a word: `reply` called with
+// `files: ["/a.mp3"]` sent the text alone and still answered "Message sent".
+// Every call is now checked against the tool's declared inputSchema before it
+// runs. The check lives here instead of `additionalProperties: false` in the
+// schemas so the error can point at the right name, and so
+// `requestEnvelopeToken` keeps working on every tool.
+
+/**
+ * Accepted by every tool, declared or not. Agents copy `requestEnvelopeToken`
+ * from the inbound's meta; forwarding it to a tool without history scope
+ * (`reply`, `react`, …) changes nothing that tool does, so refusing it there
+ * would only turn a harmless extra into a failed send.
+ */
+export const ALWAYS_ACCEPTED_TOOL_ARGS: ReadonlySet<string> = new Set(['requestEnvelopeToken'])
+
+// Names agents reach for instead of the declared one (keys normalized, see
+// normArg). Offered only when the tool declares the target.
+const TOOL_ARG_SYNONYMS = new Map<string, readonly string[]>([
+  ['attachment', ['file_path', 'attachment_path']],
+  ['attachments', ['file_path']],
+  ['media', ['file_path']],
+  ['path', ['file_path', 'attachment_path']],
+  ['paths', ['file_path']],
+  ['message', ['text']],
+  ['body', ['text']],
+  ['content', ['text']],
+  ['caption', ['text']],
+  ['to', ['chat_id', 'target_chat_id']],
+  ['jid', ['chat_id']],
+  ['quote', ['reply_to']],
+])
+
+const MAX_LISTED_ARGS = 10
+
+const normArg = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+const singularArg = (s: string) => (s.length > 3 && s.endsWith('s') ? s.slice(0, -1) : s)
+const codeArg = (s: string) => '`' + s.replace(/[\u0000-\u001f\u007f`]/g, '?').slice(0, 64) + '`'
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+/**
+ * The declared parameter an unknown name most likely meant, or null when no
+ * single one stands out. Tried in order: the same name in another case or
+ * separator style (`chatId`), singular / plural (`mention`), the head of a
+ * declared name (`files` → `file_path`), a common synonym (`caption` →
+ * `text`), then a small typo (`mesage_id`). A tie is no suggestion.
+ */
+export function suggestToolArg(name: string, declared: readonly string[]): string | null {
+  const key = normArg(name)
+  if (!key || key.length > 64) return null
+  const rules: Array<(p: string) => boolean> = [
+    (p) => normArg(p) === key,
+    (p) => singularArg(normArg(p)) === singularArg(key),
+    (p) => key.length >= 3 && singularArg(p.toLowerCase().split('_')[0]) === singularArg(key),
+    (p) => (TOOL_ARG_SYNONYMS.get(key) ?? []).includes(p),
+  ]
+  for (const rule of rules) {
+    const hits = declared.filter(rule)
+    if (hits.length === 1) return hits[0]
+    if (hits.length > 1) return null
+  }
+  if (key.length < 3) return null
+  let best: string[] = []
+  let bestDistance = Infinity
+  for (const p of declared) {
+    const d = editDistance(key, normArg(p))
+    if (d < bestDistance) {
+      bestDistance = d
+      best = [p]
+    } else if (d === bestDistance) {
+      best.push(p)
+    }
+  }
+  return best.length === 1 && bestDistance <= (key.length <= 4 ? 1 : 2) ? best[0] : null
+}
+
+/**
+ * Why a tool call must be refused, or null when every argument is declared in
+ * the tool's inputSchema (or is in ALWAYS_ACCEPTED_TOOL_ARGS). The message
+ * names each unknown parameter, suggests the declared one it most likely
+ * meant, lists what the tool accepts, and says that nothing happened — so the
+ * caller can fix the call and retry without sending anything twice.
+ */
+export function checkToolArgs(
+  toolName: string,
+  args: unknown,
+  inputSchema: { properties?: Record<string, unknown> } | null | undefined,
+): string | null {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  const declared = Object.keys(inputSchema?.properties ?? {})
+  const unknown = Object.keys(args).filter((k) => !declared.includes(k) && !ALWAYS_ACCEPTED_TOOL_ARGS.has(k))
+  if (unknown.length === 0) return null
+
+  const listed = unknown.slice(0, MAX_LISTED_ARGS)
+  const more = unknown.length > listed.length ? ` and ${unknown.length - listed.length} more` : ''
+  const parts = [
+    unknown.length === 1
+      ? `Unknown parameter ${codeArg(unknown[0])} for ${codeArg(toolName)}.`
+      : `Unknown parameters ${listed.map(codeArg).join(', ')}${more} for ${codeArg(toolName)}.`,
+  ]
+  const hints: Array<{ name: string; meant: string }> = []
+  for (const name of listed) {
+    const meant = suggestToolArg(name, declared)
+    if (meant) hints.push({ name, meant })
+  }
+  if (hints.length === 1 && unknown.length === 1) {
+    parts.push(`Did you mean ${codeArg(hints[0].meant)}?`)
+  } else if (hints.length > 0) {
+    parts.push(`Did you mean ${hints.map((h) => `${codeArg(h.meant)} instead of ${codeArg(h.name)}`).join(', ')}?`)
+  }
+  const values = args as Record<string, unknown>
+  if (hints.some((h) => h.meant === 'file_path' && (Array.isArray(values[h.name]) || /s$/i.test(h.name)))) {
+    parts.push('This tool sends one file per call: call it once for each file.')
+  }
+  parts.push(declared.length > 0 ? `Accepted parameters: ${declared.map(codeArg).join(', ')}.` : 'This tool takes no parameters.')
+  parts.push('Nothing was sent or changed.')
+  return parts.join(' ')
+}
