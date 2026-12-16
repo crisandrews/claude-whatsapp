@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.23.4] — 2026-12-15
+
+### Why this release matters
+
+A WhatsApp tool call with a misspelled or invented argument looked like it worked. The plugin read only the arguments it knew and dropped the rest without a word, so `reply` with `files: ["/path.mp3"]` sent the text alone, answered "Message sent", and the voice note never arrived. Neither the agent nor the person on WhatsApp could tell until someone asked where the file was. Now a call with an argument the tool doesn't declare fails before anything is sent, with a message that names the argument and suggests the right one, so the agent fixes the call and retries.
+
 ### Fixes
 
 - Tool arguments: an argument a tool doesn't declare was silently ignored, so a mistaken call could report success after doing something else — `reply` with `files: ["/path.mp3"]` sent the text alone, still answered "Message sent", and the file never arrived. Every tool call is now checked against the tool's declared `inputSchema` before it runs. An unknown argument fails the call (`isError`) with a message that names it, suggests the declared argument it most likely meant and lists the accepted ones — e.g. ``Unknown parameter `files` for `reply`. Did you mean `file_path`? This tool sends one file per call: call it once for each file.`` — and nothing is sent or changed, so the call can be retried safely. Refusals are logged to `logs/system.log`. `requestEnvelopeToken` stays accepted by every tool, since agents forward it from the inbound meta. `reply` keeps its single `file_path`; there is deliberately no `files` alias.
