@@ -23,6 +23,7 @@ import {
   type ChunkMode,
   type LockResult,
   describeContactCards,
+  checkToolArgs,
 } from './lib.js'
 import {
   initDb,
@@ -3342,7 +3343,9 @@ function revokeContactAccessTool(args: Record<string, unknown>) {
 // ---------------------------------------------------------------------------
 // MCP Tools
 // ---------------------------------------------------------------------------
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+// Also the source of truth for argument checking: the call handler refuses any
+// parameter a tool's inputSchema doesn't declare (checkToolArgs in lib.ts).
+const TOOL_LIST = {
   tools: [
     {
       name: 'reply',
@@ -4071,7 +4074,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
   ],
-}))
+}
+const TOOLS_BY_NAME = new Map(TOOL_LIST.tools.map((t) => [t.name, t] as const))
+mcp.setRequestHandler(ListToolsRequestSchema, async () => TOOL_LIST)
 
 // Validate that a chat_id is allowed for outbound messages
 function assertAllowedChat(chatId: string) {
@@ -4162,6 +4167,16 @@ function formatParticipantStatus(
 }
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
+  // Before anything runs: a parameter the tool doesn't declare fails the call
+  // instead of being ignored, so a wrong guess (`files` for `file_path`) can't
+  // come back as a success that did something else.
+  const tool = TOOLS_BY_NAME.get(req.params.name)
+  const argsProblem = tool ? checkToolArgs(tool.name, req.params.arguments, tool.inputSchema) : null
+  if (argsProblem) {
+    syslog(`tool call refused: ${argsProblem}`)
+    return { content: [{ type: 'text', text: argsProblem }], isError: true }
+  }
+
   const args = req.params.arguments as Record<string, string>
 
   switch (req.params.name) {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Tool arguments: an argument a tool doesn't declare was silently ignored, so a mistaken call could report success after doing something else — `reply` with `files: ["/path.mp3"]` sent the text alone, still answered "Message sent", and the file never arrived. Every tool call is now checked against the tool's declared `inputSchema` before it runs. An unknown argument fails the call (`isError`) with a message that names it, suggests the declared argument it most likely meant and lists the accepted ones — e.g. ``Unknown parameter `files` for `reply`. Did you mean `file_path`? This tool sends one file per call: call it once for each file.`` — and nothing is sent or changed, so the call can be retried safely. Refusals are logged to `logs/system.log`. `requestEnvelopeToken` stays accepted by every tool, since agents forward it from the inbound meta. `reply` keeps its single `file_path`; there is deliberately no `files` alias.
+
 ## [1.23.3] — 2026-12-08
 
 ### Why this release matters

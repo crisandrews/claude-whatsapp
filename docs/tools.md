@@ -33,6 +33,8 @@ Reference for every WhatsApp tool the plugin exposes to Claude — arguments, re
 
 All tools surface to the model as `mcp__whatsapp__<tool>`. Each one takes a `chat_id` (the JID from `meta.chat_id` on the inbound message) and enforces the access policy — you can only send into a DM that's on `allowFrom`, or a group that's in `groups{}`.
 
+**Unknown arguments fail the call.** Every call is checked against the tool's declared arguments before anything runs. An argument the tool doesn't declare returns an error (`isError`) that names it, suggests the declared one it most likely meant, and lists the accepted ones — and nothing is sent or changed, so the call can be fixed and retried safely. Example: `reply` with `files: ["/path/song.mp3"]` → ``Unknown parameter `files` for `reply`. Did you mean `file_path`? This tool sends one file per call: call it once for each file. …``. `requestEnvelopeToken` is accepted by every tool, since agents forward it from the inbound meta.
+
 ---
 
 ## Quick reference
@@ -101,7 +103,7 @@ Send a text message, optionally with a file attachment.
 
 **Return**
 
-A text summary: `"Message sent"`, `"Sent N messages (auto-chunked, <mode>)"`, or `"Sent as response.md (… chars)"` when the auto-document threshold triggers.
+A text summary of what was actually sent: `"Message sent"`, `"Sent N messages (auto-chunked, <mode>)"`, `"Sent file: <name>"` when `file_path` was given, or `"Sent as response.md (… chars)"` when the auto-document threshold triggers.
 
 **Worked example**
 
@@ -111,6 +113,7 @@ Claude composes the list and calls `reply` with `chat_id` + `text`. If the list 
 
 **Pitfalls**
 
+- **One file per call.** `file_path` takes a single path; to send several files, call `reply` once per file. There is no `files` array — passing one fails the call and nothing is sent.
 - **`assertSendable` refuses channel-state files.** Any path inside the channel dir that isn't under `inbox/` throws — no accidentally leaking `auth/creds.json`, `access.json`, or similar. Anywhere else on the filesystem is fine.
 - **No fixed size cap on outbound files.** The 50 MB cap you'll see in the README applies to **inbound** media the plugin downloads into `inbox/`. Outbound sends go through Baileys without a size check; WhatsApp imposes its own ~100 MB server-side limit for documents.
 - **Long replies behavior** is governed by `chunkMode`, `replyToMode`, and `documentThreshold` — set via `/whatsapp:configure`, not by the caller.
